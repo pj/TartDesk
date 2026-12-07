@@ -1321,6 +1321,7 @@ private struct EditVMSheet: View {
                 Toggle("Open in full screen on Run", isOn: $viewModel.editRunOptions.startFullScreen)
                 Toggle("Capture system keys (Cmd+Tab, Cmd+Space, …) while the VM is focused", isOn: $viewModel.editRunOptions.captureSystemKeys)
                 Toggle("Allow suspending (disables audio and some devices)", isOn: $viewModel.editRunOptions.suspendable)
+                Toggle("Disable trackpad (fixes scroll freezes in Chrome, Brave, VS Code; no gestures)", isOn: $viewModel.editRunOptions.noTrackpad)
 
                 Text("With a Tart build that supports it, full screen covers the whole display, including beside the camera notch; toggle it with Control › Fill Entire Screen (⌃⌥⌘F). Otherwise macOS full screen is used. To get out with the mouse, move the pointer to the top of the screen to reveal the menu bar. Keyboard shortcuts go to the guest while keys are captured.")
                     .font(.caption)

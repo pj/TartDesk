@@ -449,11 +449,14 @@ struct TartVMRunOptions: Hashable, Codable {
     var startFullScreen = false
     /// Pass `--suspendable` so the VM can later be saved to disk with `tart suspend`.
     var suspendable = false
+    /// Pass `--no-trackpad` (use a plain mouse) to avoid scroll freezes in Chromium-based apps.
+    var noTrackpad = false
 
-    init(captureSystemKeys: Bool = false, startFullScreen: Bool = false, suspendable: Bool = false) {
+    init(captureSystemKeys: Bool = false, startFullScreen: Bool = false, suspendable: Bool = false, noTrackpad: Bool = false) {
         self.captureSystemKeys = captureSystemKeys
         self.startFullScreen = startFullScreen
         self.suspendable = suspendable
+        self.noTrackpad = noTrackpad
     }
 
     init(from decoder: Decoder) throws {
@@ -461,6 +464,7 @@ struct TartVMRunOptions: Hashable, Codable {
         captureSystemKeys = try container.decodeIfPresent(Bool.self, forKey: .captureSystemKeys) ?? false
         startFullScreen = try container.decodeIfPresent(Bool.self, forKey: .startFullScreen) ?? false
         suspendable = try container.decodeIfPresent(Bool.self, forKey: .suspendable) ?? false
+        noTrackpad = try container.decodeIfPresent(Bool.self, forKey: .noTrackpad) ?? false
     }
 
     func commandArguments(for mode: TartRunMode) -> [String] {
@@ -470,6 +474,9 @@ struct TartVMRunOptions: Hashable, Codable {
         }
         if mode == .graphics && captureSystemKeys {
             arguments.append("--capture-system-keys")
+        }
+        if mode == .graphics && noTrackpad {
+            arguments.append("--no-trackpad")
         }
         return arguments
     }
