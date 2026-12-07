@@ -187,6 +187,7 @@ enum TartSourceFilter: String, CaseIterable, Identifiable {
 enum TartAction: String, CaseIterable, Identifiable {
     case run
     case stop
+    case suspend
     case delete
 
     var id: String { rawValue }
@@ -195,6 +196,7 @@ enum TartAction: String, CaseIterable, Identifiable {
         switch self {
         case .run: "Run"
         case .stop: "Stop"
+        case .suspend: "Suspend"
         case .delete: "Delete"
         }
     }
@@ -203,6 +205,7 @@ enum TartAction: String, CaseIterable, Identifiable {
         switch self {
         case .run: ["run", name]
         case .stop: ["stop", name]
+        case .suspend: ["suspend", name]
         case .delete: ["delete", name]
         }
     }
@@ -444,21 +447,31 @@ struct TartVMRunOptions: Hashable, Codable {
     var captureSystemKeys = false
     /// Put the Tart window into native macOS full screen after it appears.
     var startFullScreen = false
+    /// Pass `--suspendable` so the VM can later be saved to disk with `tart suspend`.
+    var suspendable = false
 
-    init(captureSystemKeys: Bool = false, startFullScreen: Bool = false) {
+    init(captureSystemKeys: Bool = false, startFullScreen: Bool = false, suspendable: Bool = false) {
         self.captureSystemKeys = captureSystemKeys
         self.startFullScreen = startFullScreen
+        self.suspendable = suspendable
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         captureSystemKeys = try container.decodeIfPresent(Bool.self, forKey: .captureSystemKeys) ?? false
         startFullScreen = try container.decodeIfPresent(Bool.self, forKey: .startFullScreen) ?? false
+        suspendable = try container.decodeIfPresent(Bool.self, forKey: .suspendable) ?? false
     }
 
     func commandArguments(for mode: TartRunMode) -> [String] {
-        guard mode == .graphics else { return [] }
-        return captureSystemKeys ? ["--capture-system-keys"] : []
+        var arguments: [String] = []
+        if suspendable {
+            arguments.append("--suspendable")
+        }
+        if mode == .graphics && captureSystemKeys {
+            arguments.append("--capture-system-keys")
+        }
+        return arguments
     }
 }
 
