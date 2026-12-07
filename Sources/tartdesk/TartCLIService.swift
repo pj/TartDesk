@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import OSLog
 
 struct TartCLIService {
     private let decoder = JSONDecoder()
@@ -115,8 +116,18 @@ struct TartCLIService {
         try await run(arguments: action.commandArguments(for: name))
     }
 
-    func runVM(name: String, mode: TartRunMode, directoryShares: [TartDirectoryShare] = []) async throws -> pid_t {
-        var arguments = mode.commandArgumentsPrefix + [name]
+    func runVM(
+        name: String,
+        mode: TartRunMode,
+        directoryShares: [TartDirectoryShare] = [],
+        runOptions: TartVMRunOptions = TartVMRunOptions(),
+        fillScreen: Bool = false
+    ) async throws -> pid_t {
+        var arguments = mode.commandArgumentsPrefix + runOptions.commandArguments(for: mode)
+        if fillScreen && mode == .graphics {
+            arguments.append("--fill-screen")
+        }
+        arguments.append(name)
         let sharesRequiringExplicitNames = Set(
             Dictionary(grouping: directoryShares.filter { !$0.trimmedPath.isEmpty }, by: \.effectiveMountTag)
                 .filter { $0.value.count > 1 }
@@ -227,8 +238,80 @@ struct TartCLIService {
             "--cpu", String(form.cpu),
             "--memory", String(form.memory),
             "--display", form.display,
+            form.displayRefit ? "--display-refit" : "--no-display-refit",
             "--disk-size", String(form.diskSize)
         ])
+    }
+
+    /// Whether this Tart build can cover the whole screen, including beside the camera notch.
+    func supportsFillScreen() async -> Bool {
+        guard let help = try? await run(arguments: ["run", "--help"]) else { return false }
+        return help.stdout.contains("--fill-screen")
+    }
+
+    /// `tart get` doesn't report display refit, so read it from the VM's config.json.
+    func readDisplayRefit(for name: String) -> Bool {
+        let tartHome = ProcessInfo.processInfo.environment["TART_HOME"]
+            .map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".tart")
+        let configURL = tartHome.appendingPathComponent("vms/\(name)/config.json")
+        guard let data = try? Data(contentsOf: configURL),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+        return (json["displayRefit"] as? Bool) ?? false
+    }
+
+    /// Waits for the Tart process to show its VM window, then switches it to native full screen.
+    func enterFullScreen(pid: pid_t, timeout: Duration = .seconds(30)) async throws {
+        let log = Logger(subsystem: "com.mohnya.tartdesk", category: "fullscreen")
+        guard ensureAccessibilityPermission() else {
+            log.error("Accessibility permission not granted")
+            throw TartCLIError.accessibilityPermissionRequired
+        }
+
+        let appElement = AXUIElementCreateApplication(pid)
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        var attempt = 0
+
+        while clock.now < deadline {
+            attempt += 1
+            var value: CFTypeRef?
+            let windowsStatus = AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &value)
+            let windows = (value as? [AXUIElement]) ?? []
+            // Pick a standard window (the VM window), not a panel or sheet.
+            let window = windows.first { copyStringAttribute(kAXSubroleAttribute, from: $0) == (kAXStandardWindowSubrole as String) }
+                ?? windows.first
+
+            if let window {
+                if copyBoolAttribute("AXFullScreen", from: window) == true {
+                    log.info("Window is full screen after \(attempt) attempts")
+                    return
+                }
+                NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateAllWindows])
+                AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+                let status = AXUIElementSetAttributeValue(window, "AXFullScreen" as CFString, kCFBooleanTrue)
+                log.info("Attempt \(attempt): \(windows.count) windows, set AXFullScreen status \(status.rawValue)")
+                if status != .success {
+                    // Fall back to pressing the window's green zoom/full screen button.
+                    var button: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(window, kAXFullScreenButtonAttribute as CFString, &button) == .success,
+                       let button {
+                        let pressStatus = AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)
+                        log.info("Pressed full screen button, status \(pressStatus.rawValue)")
+                    }
+                }
+                // Full screen animates; give it time before checking again.
+                try await Task.sleep(for: .seconds(1.5))
+            } else {
+                log.debug("Attempt \(attempt): no window yet (status \(windowsStatus.rawValue))")
+                try await Task.sleep(for: .milliseconds(300))
+            }
+        }
+
+        log.error("Timed out waiting for full screen")
+        throw TartCLIError.fullScreenFailed
     }
 
     func probeGuestAgentAvailability(for name: String) async throws -> Bool {
@@ -394,6 +477,13 @@ struct TartCLIService {
     }
 
     private func tartExecutableURL() -> URL? {
+        // Optional override for a custom Tart build, e.g.:
+        // defaults write com.mohnya.tartdesk tartExecutablePath /path/to/tart.app/Contents/MacOS/tart
+        if let customPath = UserDefaults.standard.string(forKey: "tartExecutablePath"),
+           FileManager.default.isExecutableFile(atPath: customPath) {
+            return URL(fileURLWithPath: customPath)
+        }
+
         for path in knownExecutablePaths where FileManager.default.isExecutableFile(atPath: path) {
             return URL(fileURLWithPath: path)
         }
@@ -597,6 +687,7 @@ enum TartCLIError: LocalizedError {
     case vmWindowNotFound(name: String)
     case windowFocusFailed(name: String)
     case windowFocusTimedOut(name: String)
+    case fullScreenFailed
     case accessibilityPermissionRequired
     case ipAddressUnavailable(name: String)
     case openTerminalFailed
@@ -614,6 +705,8 @@ enum TartCLIError: LocalizedError {
             return "No visible Tart window was found for \(name). Start it with `Run` instead of `Run Headless` first."
         case let .windowFocusFailed(name):
             return "Failed to focus the Tart window for \(name)."
+        case .fullScreenFailed:
+            return "The Tart window refused to enter full screen. This usually means the VM's display size is as large as your screen (Tart uses it as the minimum window size). Edit the VM, click \"Match This Mac's Screen\" or choose a smaller size, and keep \"Resize guest display to fit the window\" on."
         case let .windowFocusTimedOut(name):
             return "Timed out while trying to focus the Tart window for \(name). Check Accessibility permission for TartDesk."
         case .accessibilityPermissionRequired:

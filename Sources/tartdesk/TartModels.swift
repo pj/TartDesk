@@ -431,9 +431,34 @@ struct EditVMFormState {
     var diskSize = 50
     var displayWidth = 1024
     var displayHeight = 768
+    var displayRefit = false
 
     var display: String {
         "\(displayWidth)x\(displayHeight)"
+    }
+}
+
+/// Per-VM launch preferences stored by TartDesk and applied when running a VM with graphics.
+struct TartVMRunOptions: Hashable, Codable {
+    /// Pass `--capture-system-keys` so shortcuts like Cmd+Tab go to the guest.
+    var captureSystemKeys = false
+    /// Put the Tart window into native macOS full screen after it appears.
+    var startFullScreen = false
+
+    init(captureSystemKeys: Bool = false, startFullScreen: Bool = false) {
+        self.captureSystemKeys = captureSystemKeys
+        self.startFullScreen = startFullScreen
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        captureSystemKeys = try container.decodeIfPresent(Bool.self, forKey: .captureSystemKeys) ?? false
+        startFullScreen = try container.decodeIfPresent(Bool.self, forKey: .startFullScreen) ?? false
+    }
+
+    func commandArguments(for mode: TartRunMode) -> [String] {
+        guard mode == .graphics else { return [] }
+        return captureSystemKeys ? ["--capture-system-keys"] : []
     }
 }
 

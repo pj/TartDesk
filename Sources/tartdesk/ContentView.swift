@@ -1298,6 +1298,29 @@ private struct EditVMSheet: View {
                 }
             }
 
+            HStack {
+                Button("Match This Mac's Screen") {
+                    viewModel.matchEditDisplayToMainScreen()
+                }
+                Text("Starting size in points (Retina). Must fit in a window; with resize-to-fit on, the guest still fills full screen.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Window & Keyboard")
+                    .font(.headline)
+
+                Toggle("Resize guest display to fit the window", isOn: $viewModel.editForm.displayRefit)
+                Toggle("Open in full screen on Run", isOn: $viewModel.editRunOptions.startFullScreen)
+                Toggle("Capture system keys (Cmd+Tab, Cmd+Space, …) while the VM is focused", isOn: $viewModel.editRunOptions.captureSystemKeys)
+
+                Text("With a Tart build that supports it, full screen covers the whole display, including beside the camera notch; toggle it with Control › Fill Entire Screen (⌃⌥⌘F). Otherwise macOS full screen is used. To get out with the mouse, move the pointer to the top of the screen to reveal the menu bar. Keyboard shortcuts go to the guest while keys are captured.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text("Shared Folders")

@@ -17,6 +17,7 @@ final class TartDeskViewModel {
     var createForm = CreateVMFormState()
     var editForm = EditVMFormState()
     var editDirectoryShares: [TartDirectoryShare] = []
+    var editRunOptions = TartVMRunOptions()
     var errorMessage: String?
     var lastCommandOutput = ""
     var createJobs: [TartCreateJob] = []
@@ -36,6 +37,7 @@ final class TartDeskViewModel {
     private let sharedFoldersDefaultsKey = "vmSharedFolders"
     private let sharedFoldersEncoder = JSONEncoder()
     private let sharedFoldersDecoder = JSONDecoder()
+    private let runOptionsDefaultsKey = "vmRunOptions"
     private var activeCreateTasks: [UUID: Task<Void, Never>] = [:]
 
     private var deduplicatedVMs: [TartVM] {
@@ -230,14 +232,32 @@ final class TartDeskViewModel {
         }
 
         let effectiveDirectoryShares = directoryShares ?? sharedDirectoryShares(for: vm.name)
+        let runOptions = self.runOptions(for: vm.name)
+        let fillScreen = runOptions.startFullScreen && mode == .graphics ? await service.supportsFillScreen() : false
 
         isWorking = true
         defer { isWorking = false }
 
         do {
-            let pid = try await service.runVM(name: vm.name, mode: mode, directoryShares: effectiveDirectoryShares)
+            let pid = try await service.runVM(
+                name: vm.name,
+                mode: mode,
+                directoryShares: effectiveDirectoryShares,
+                runOptions: runOptions,
+                fillScreen: fillScreen
+            )
             if mode == .graphics {
                 launchedGraphicsPIDs[vm.name] = pid
+                if runOptions.startFullScreen && !fillScreen {
+                    let service = self.service
+                    Task { [weak self] in
+                        do {
+                            try await service.enterFullScreen(pid: pid)
+                        } catch {
+                            self?.present(error)
+                        }
+                    }
+                }
             }
             let shareSummary = effectiveDirectoryShares
                 .filter { !$0.trimmedPath.isEmpty }
@@ -406,9 +426,11 @@ final class TartDeskViewModel {
             memory: details.memory,
             diskSize: details.disk,
             displayWidth: parseDisplay(details.display).width,
-            displayHeight: parseDisplay(details.display).height
+            displayHeight: parseDisplay(details.display).height,
+            displayRefit: service.readDisplayRefit(for: vm.name)
         )
         editDirectoryShares = sharedDirectoryShares(for: vm.name)
+        editRunOptions = runOptions(for: vm.name)
         isShowingEditSheet = true
     }
 
@@ -441,6 +463,7 @@ final class TartDeskViewModel {
                     launchedGraphicsPIDs[trimmedName] = trackedPID
                 }
                 renameSharedDirectoryShares(from: vm.name, to: trimmedName)
+                renameRunOptions(from: vm.name, to: trimmedName)
                 selectedVMID = trimmedName
             }
 
@@ -451,6 +474,7 @@ final class TartDeskViewModel {
                 .joined(separator: "\n")
             commandMessages.append(updateMessage.isEmpty ? "Updated \(editForm.name)." : updateMessage)
             try saveEditedDirectoryShares(for: editForm.name)
+            saveRunOptions(editRunOptions, for: editForm.name)
             lastCommandOutput = commandMessages.joined(separator: "\n")
             isShowingEditSheet = false
             await refresh()
@@ -655,6 +679,46 @@ final class TartDeskViewModel {
             sharedFolders[vmName] = normalizedShares
         }
         persistSharedFoldersMap(sharedFolders)
+    }
+
+    /// Sets the edit form's display to the largest size that still fits on the main screen as a window.
+    /// Tart uses the display size as the window's *minimum* size, so a display as large as the screen
+    /// (or taller than the area below the notch) makes macOS refuse full screen. With display refit on,
+    /// the guest still grows to fill the whole screen in full screen mode.
+    func matchEditDisplayToMainScreen() {
+        guard let screen = NSScreen.main else { return }
+        let titleBarHeight: CGFloat = 32
+        let available = screen.visibleFrame
+        editForm.displayWidth = Int(available.width) / 8 * 8
+        editForm.displayHeight = Int(available.height - titleBarHeight) / 8 * 8
+        editForm.displayRefit = true
+    }
+
+    private func runOptions(for vmName: String) -> TartVMRunOptions {
+        loadRunOptionsMap()[vmName] ?? TartVMRunOptions()
+    }
+
+    private func saveRunOptions(_ options: TartVMRunOptions, for vmName: String) {
+        var map = loadRunOptionsMap()
+        map[vmName] = options == TartVMRunOptions() ? nil : options
+        persistRunOptionsMap(map)
+    }
+
+    private func renameRunOptions(from source: String, to destination: String) {
+        var map = loadRunOptionsMap()
+        guard let options = map.removeValue(forKey: source) else { return }
+        map[destination] = options
+        persistRunOptionsMap(map)
+    }
+
+    private func loadRunOptionsMap() -> [String: TartVMRunOptions] {
+        guard let data = UserDefaults.standard.data(forKey: runOptionsDefaultsKey) else { return [:] }
+        return (try? JSONDecoder().decode([String: TartVMRunOptions].self, from: data)) ?? [:]
+    }
+
+    private func persistRunOptionsMap(_ map: [String: TartVMRunOptions]) {
+        guard let data = try? JSONEncoder().encode(map) else { return }
+        UserDefaults.standard.set(data, forKey: runOptionsDefaultsKey)
     }
 
     private func sharedDirectoryShares(for vmName: String) -> [TartDirectoryShare] {
